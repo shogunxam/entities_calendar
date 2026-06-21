@@ -31,6 +31,7 @@ CONF_END_TIME = "end_time"
 CONF_TIMESTAMP_ATTRIBUTE = "timestamp_attribute"
 CONF_TIMESTAMP_IN_STATE = "timestamp_in_state"
 CONF_ALL_DAY = "all_day"
+CONF_SUMMARY_TEMPLATE = "summary_template"
 
 MSG_TIMESTAMP_CONFLICT = "Pass only one of timestamp_in_state or timestamp_attribute"
 
@@ -63,6 +64,7 @@ CALENDAR_ENTITY_SCHEMA = vol.Schema(
             }
         ),
         vol.Optional(CONF_ALL_DAY) : cv.boolean,  
+        vol.Optional(CONF_SUMMARY_TEMPLATE): cv.template,
     }
 )
 
@@ -142,6 +144,21 @@ def _get_date(options, state_object):
             else:
                 return _parse_date(attribute_value)
 
+async def _get_summary(entity, state_object, hass):
+    """Get the event summary, using template if defined."""
+    template = entity.get(CONF_SUMMARY_TEMPLATE)
+    if template is not None:
+        try:
+            # Esegui il rendering sincrono in un executor per evitare blocchi
+            result = await hass.async_add_executor_job(template.render)
+            return str(result)
+        except Exception as err:
+            _LOGGER.error("Error rendering summary template for %s: %s", 
+                         entity.get(CONF_ENTITY), err)
+            return "Template Error"
+    
+    # Fallback to original behavior
+    return entity.get(CONF_NAME, state_object.attributes.get("friendly_name"))
 
 class EntitiesCalendarDevice(CalendarEntity):
     """A device for getting calendar events from entities."""
@@ -171,9 +188,9 @@ class EntitiesCalendarDevice(CalendarEntity):
         """Return the name of the entity."""
         return self._name
 
-    def update(self):
+    async def async_update(self):
         """Update all Calendars."""
-        self.data.update()
+        await self.data.async_update()
 
 
     async def async_get_events(self, hass, start_date, end_date):
@@ -241,8 +258,9 @@ class EntitiesCalendarData:
                         end += timedelta(days=1)
                     else:
                         end += timedelta(minutes=5)
+                summary = await _get_summary(entity, state_object, self._hass)
                 event = CalendarEvent(
-                    summary=entity.get(CONF_NAME, state_object.attributes.get("friendly_name")),
+                    summary=summary,
                     start=start,
                     end=end,
                 )
@@ -250,7 +268,7 @@ class EntitiesCalendarData:
         return events
 
     @Throttle(MIN_TIME_BETWEEN_UPDATES)
-    def update(self):
+    async def async_update(self):
         """Get the latest data."""
         events = []
         for entity in self._entities:
@@ -282,8 +300,9 @@ class EntitiesCalendarData:
                 else:
                     end += timedelta(minutes=5)
 
+            summary = await _get_summary(entity, state_object, self._hass)
             event = CalendarEvent(
-                summary=entity.get(CONF_NAME, state_object.attributes.get("friendly_name")),
+                summary=summary,
                 start=start,
                 end=end,
             )
